@@ -9,7 +9,7 @@ use card_est_array::{
     impls::{HyperLogLog, HyperLogLogBuilder, SliceEstimatorArray},
     traits::{
         EstimationLogic, Estimator, EstimatorArray, EstimatorArrayMut, EstimatorMut,
-        MergeEstimator, Word,
+        MergeEstimationLogic, MergeEstimator, SliceEstimationLogic, Word,
     },
 };
 use xxhash_rust::xxh3::Xxh3Builder;
@@ -63,7 +63,7 @@ fn test_min_log2_num_regs() {
     test_word::<usize>();
 }
 
-fn do_test_single<const BETA: bool>() {
+fn do_test_single<const BETA: bool>() -> anyhow::Result<()> {
     let sizes = SIZES;
     let log2ms = [4, 6, 8, 12];
 
@@ -78,8 +78,7 @@ fn do_test_single<const BETA: bool>() {
                     .log2_num_regs(log2m)
                     .build_hasher(Xxh3Builder::new().with_seed(trial))
                     .beta::<BETA>()
-                    .build()
-                    .unwrap();
+                    .build()?;
                 let mut est = logic.new_estimator();
                 let incr = (1 << 32) / size as i64;
                 let mut x = i64::MIN;
@@ -106,15 +105,16 @@ fn do_test_single<const BETA: bool>() {
             );
         }
     }
+    Ok(())
 }
 
 #[test]
-fn test_single() {
-    do_test_single::<true>();
-    do_test_single::<false>();
+fn test_single() -> anyhow::Result<()> {
+    do_test_single::<true>()?;
+    do_test_single::<false>()
 }
 
-fn do_test_double<const BETA: bool>() {
+fn do_test_double<const BETA: bool>() -> anyhow::Result<()> {
     let sizes = SIZES;
     let log2ms = [4, 6, 8, 12];
 
@@ -130,8 +130,7 @@ fn do_test_double<const BETA: bool>() {
                     .log2_num_regs(log2m)
                     .build_hasher(Xxh3Builder::new().with_seed(trial))
                     .beta::<BETA>()
-                    .build()
-                    .unwrap();
+                    .build()?;
                 let mut est_0 = logic.new_estimator();
                 let mut est_1 = logic.new_estimator();
                 let incr = (1 << 32) / size as i64;
@@ -172,15 +171,16 @@ fn do_test_double<const BETA: bool>() {
             );
         }
     }
+    Ok(())
 }
 
 #[test]
-fn test_double() {
-    do_test_double::<true>();
-    do_test_double::<false>();
+fn test_double() -> anyhow::Result<()> {
+    do_test_double::<true>()?;
+    do_test_double::<false>()
 }
 
-fn do_test_merge<const BETA: bool>() {
+fn do_test_merge<const BETA: bool>() -> anyhow::Result<()> {
     let sizes = SIZES;
     let log2ms = [4, 6, 8, 12];
 
@@ -196,8 +196,7 @@ fn do_test_merge<const BETA: bool>() {
                     .log2_num_regs(log2m)
                     .build_hasher(Xxh3Builder::new().with_seed(trial))
                     .beta::<BETA>()
-                    .build()
-                    .unwrap();
+                    .build()?;
                 let mut est_0 = logic.new_estimator();
                 let mut est_1 = logic.new_estimator();
                 let incr = (1 << 32) / (size * 2) as i64;
@@ -241,15 +240,16 @@ fn do_test_merge<const BETA: bool>() {
             );
         }
     }
+    Ok(())
 }
 
 #[test]
-fn test_merge() {
-    do_test_merge::<true>();
-    do_test_merge::<false>();
+fn test_merge() -> anyhow::Result<()> {
+    do_test_merge::<true>()?;
+    do_test_merge::<false>()
 }
 
-fn do_test_merge_array<const BETA: bool>() {
+fn do_test_merge_array<const BETA: bool>() -> anyhow::Result<()> {
     let sizes = SIZES;
     let log2ms = [4, 6, 8, 12];
 
@@ -265,8 +265,7 @@ fn do_test_merge_array<const BETA: bool>() {
                     .log2_num_regs(log2m)
                     .build_hasher(Xxh3Builder::new().with_seed(trial))
                     .beta::<BETA>()
-                    .build()
-                    .unwrap();
+                    .build()?;
                 let mut estimators = SliceEstimatorArray::new(logic, 2);
                 let incr = (1 << 32) / (size * 2) as i64;
                 let mut x = i64::MIN;
@@ -316,10 +315,69 @@ fn do_test_merge_array<const BETA: bool>() {
             );
         }
     }
+    Ok(())
 }
 
 #[test]
-fn test_merge_array() {
-    do_test_merge_array::<true>();
-    do_test_merge_array::<false>();
+fn test_merge_array() -> anyhow::Result<()> {
+    do_test_merge_array::<true>()?;
+    do_test_merge_array::<false>()
+}
+
+/// Merges exactly one word type, checking backends rather than estimates.
+///
+/// Since `add` is deterministic, merging the backends of two estimators must
+/// yield exactly the backend obtained by adding the union of their elements.
+/// The upper bounds on the number of elements select 5-bit and (on 64-bit
+/// platforms) 6-bit registers.
+macro_rules! merge_exact {
+    ($w:ty) => {
+        for num_elements in [1000, usize::MAX] {
+            for log2_num_regs in 4..=12 {
+                let builder = HyperLogLogBuilder::new(num_elements).word_type::<$w>();
+                if log2_num_regs < builder.min_log2_num_regs() {
+                    continue;
+                }
+                let logic = builder
+                    .log2_num_regs(log2_num_regs)
+                    .build_hasher(Xxh3Builder::new().with_seed(log2_num_regs as u64))
+                    .build::<u64>()?;
+                let mut helper = logic.new_helper();
+                for seed in 0..16_u64 {
+                    let mut a = vec![0 as $w; logic.backend_len()];
+                    let mut b = vec![0 as $w; logic.backend_len()];
+                    let mut union = vec![0 as $w; logic.backend_len()];
+                    // Different sizes, from empty to saturated registers
+                    let size_a = (1_u64 << seed) - 1;
+                    let size_b = size_a * 3 / 2;
+                    for i in 0..size_a {
+                        logic.add(&mut a, seed << 32 | i);
+                        logic.add(&mut union, seed << 32 | i);
+                    }
+                    for i in 0..size_b {
+                        logic.add(&mut b, !(seed << 32 | i));
+                        logic.add(&mut union, !(seed << 32 | i));
+                    }
+                    logic.merge_with_helper(&mut a, &b, &mut helper);
+                    assert_eq!(
+                        a,
+                        union,
+                        "W={}, num_elements={num_elements}, log2_num_regs={log2_num_regs}, seed={seed}",
+                        stringify!($w)
+                    );
+                }
+            }
+        }
+    };
+}
+
+#[test]
+fn test_merge_exact() -> anyhow::Result<()> {
+    merge_exact!(u8);
+    merge_exact!(u16);
+    merge_exact!(u32);
+    merge_exact!(u64);
+    merge_exact!(u128);
+    merge_exact!(usize);
+    Ok(())
 }

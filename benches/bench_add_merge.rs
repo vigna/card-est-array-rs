@@ -8,7 +8,8 @@ use card_est_array::{
     impls::{HyperLogLog8Builder, HyperLogLogBuilder},
     traits::{EstimationLogic, MergeEstimationLogic, SliceEstimationLogic},
 };
-use criterion::{BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
+use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
+use std::hint::black_box;
 
 /// Benchmarks `add` for HyperLogLog with 5-bit registers (1B elements),
 /// 6-bit registers (10B elements), and HyperLogLog8 (byte registers).

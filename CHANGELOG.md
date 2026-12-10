@@ -1,8 +1,31 @@
 # Change Log
 
-## [Unreleased]
+## [0.6.1] - 2026-12-10
+
+### New
+
+- `SliceEstimatorArray::from_parts` and `SyncSliceEstimatorArray::from_parts`
+  create arrays from a logic and any storage for the backends (e.g., a
+  vector or a memory-mapped region), and `into_parts` returns them.
+
+- `SyncSliceEstimatorArray::new` creates a thread-safe array of empty
+  estimators, making its default storage type usable.
+
+- `HyperLogLog::log2_num_regs_for_rsd` replaces the now deprecated
+  `HyperLogLog::log2_num_of_registers`.
+
+- `Debug` implementations for `SliceEstimatorArray`,
+  `SyncSliceEstimatorArray`, `DefaultEstimator`, and `HyperLogLogHelper`,
+  and `Clone` implementations for `SliceEstimatorArray` and
+  `HyperLogLogHelper`.
 
 ### Changed
+
+- The license is now Apache-2.0 OR MIT (it was Apache-2.0 OR
+  LGPL-2.1-or-later).
+
+- `HyperLogLog::log2_num_regs` and `HyperLogLog8::log2_num_regs` are now
+  `const`.
 
 - `HyperLogLogBuilder::log2_num_regs` and `HyperLogLog8Builder::log2_num_regs`
   now panic if the argument is greater than 31, and `rsd` now panics if the
@@ -11,10 +34,10 @@
 - `HyperLogLogBuilder::min_log2_num_regs` never returns less than 4, the
   minimum accepted by `log2_num_regs`.
 
-- Merge methods now check the length of both backends with a hard assertion,
-  like `add` and `estimate`; the same happens for the backends passed to
-  `SyncSliceEstimatorArray::get`/`set`, and out-of-bounds indices now panic
-  instead of being silently ignored.
+- Merge methods, `set`, and `clear` now check the length of the backends with
+  a hard assertion, like `add` and `estimate`; the same happens for the
+  backends passed to `SyncSliceEstimatorArray::get`/`set`, and out-of-bounds
+  indices now panic instead of being silently ignored.
 
 - `Debug` and `PartialEq` for `HyperLogLog` and `HyperLogLog8` are now
   implemented manually and no longer require bounds on the item type `T`;
@@ -38,19 +61,24 @@
   memory safety: in release builds, merging backends of the wrong length
   could access memory out of bounds.
 
+- `HyperLogLogBuilder::rsd` and `HyperLogLog8Builder::rsd` used twice the
+  necessary number of registers for almost all relative standard deviations,
+  as `HyperLogLog::log2_num_of_registers` used the constant for 16 registers
+  instead of the one used by `HyperLogLog::rel_std`.
+
+- In release builds, the backend of an estimator of `SliceEstimatorArray`
+  or `SyncSliceEstimatorArray` with a very large out-of-bounds index could
+  be silently aliased to the backend of another estimator, as the
+  computation of its offset overflowed; similarly, `SliceEstimatorArray::new`
+  could allocate fewer estimators than requested.
+
 ## [0.6.0] - 2026-03-21
 
 ### New
 
 - New `HyperLogLog8` estimation logic with byte-sized register uses
   33 to 60% extra space but is an order of magnitude faster.
-  
-### Fixed
 
-- `HyperLogLogBuilder::build` now returns a `Result`, and will return
-  an error if the register size and number is incompatible with the
-  word of the backend.
-  
 ### Changed
 
 - `HyperLogLogBuilder::build` now returns a `Result`, and will return

@@ -7,44 +7,40 @@
 
 use crate::traits::*;
 use std::borrow::Borrow;
+use std::fmt;
 
 /// A default estimator for generic [`EstimationLogic`] and backends.
+///
+/// The estimator contains a logic `L`, or anything that can be borrowed as
+/// such (e.g., a reference), and a backend.
 pub struct DefaultEstimator<L: EstimationLogic, BL: Borrow<L>, B> {
     logic: BL,
     backend: B,
     _marker: std::marker::PhantomData<L>,
 }
 
+// We implement Debug manually because we do not want to require the trait on
+// L, which appears only in PhantomData.
+
+impl<L: EstimationLogic, BL: Borrow<L> + fmt::Debug, B: fmt::Debug> fmt::Debug
+    for DefaultEstimator<L, BL, B>
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DefaultEstimator")
+            .field("logic", &self.logic)
+            .field("backend", &self.backend)
+            .finish()
+    }
+}
+
 impl<L: EstimationLogic, BL: Borrow<L>, B> DefaultEstimator<L, BL, B> {
     /// Creates a new default estimator for the specified logic and backend.
-    ///
-    /// # Arguments
-    /// * `logic`: the estimation logic.
-    /// * `backend`: the estimator's backend.
     pub const fn new(logic: BL, backend: B) -> Self {
         Self {
             logic,
             backend,
             _marker: std::marker::PhantomData,
         }
-    }
-}
-
-impl<L: EstimationLogic, BL: Borrow<L>, B: AsRef<L::Backend>> AsRef<L::Backend>
-    for DefaultEstimator<L, BL, B>
-{
-    #[inline(always)]
-    fn as_ref(&self) -> &L::Backend {
-        self.backend.as_ref()
-    }
-}
-
-impl<L: EstimationLogic, BL: Borrow<L>, B: AsMut<L::Backend>> AsMut<L::Backend>
-    for DefaultEstimator<L, BL, B>
-{
-    #[inline(always)]
-    fn as_mut(&mut self) -> &mut L::Backend {
-        self.backend.as_mut()
     }
 }
 
@@ -95,11 +91,8 @@ where
     }
 }
 
-impl<
-    L: EstimationLogic + MergeEstimationLogic + Clone,
-    BL: Borrow<L>,
-    B: AsRef<L::Backend> + AsMut<L::Backend>,
-> MergeEstimator<L> for DefaultEstimator<L, BL, B>
+impl<L: MergeEstimationLogic + Clone, BL: Borrow<L>, B: AsRef<L::Backend> + AsMut<L::Backend>>
+    MergeEstimator<L> for DefaultEstimator<L, BL, B>
 where
     for<'a> Box<L::Backend>: From<&'a L::Backend>,
 {
@@ -117,5 +110,23 @@ where
         self.logic
             .borrow()
             .merge_with_helper(self.backend.as_mut(), other, helper)
+    }
+}
+
+impl<L: EstimationLogic, BL: Borrow<L>, B: AsRef<L::Backend>> AsRef<L::Backend>
+    for DefaultEstimator<L, BL, B>
+{
+    #[inline(always)]
+    fn as_ref(&self) -> &L::Backend {
+        self.backend.as_ref()
+    }
+}
+
+impl<L: EstimationLogic, BL: Borrow<L>, B: AsMut<L::Backend>> AsMut<L::Backend>
+    for DefaultEstimator<L, BL, B>
+{
+    #[inline(always)]
+    fn as_mut(&mut self) -> &mut L::Backend {
+        self.backend.as_mut()
     }
 }

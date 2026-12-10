@@ -29,17 +29,26 @@ pub enum HyperLogLogError {
     /// The register size derived from `num_elements` exceeds the maximum
     /// supported by the hash type.
     RegisterSizeTooLarge {
+        /// The register size in bits derived from `num_elements`.
         register_size: usize,
+        /// The upper bound on the number of distinct elements.
         num_elements: usize,
+        /// The number of bits of the hash type.
         hash_bits: u32,
     },
     /// The estimator size in bits is not divisible by the bit width of the
     /// backend word type `W`, so registers cannot be packed exactly into whole
     /// words.
     UnalignedBackend {
+        /// The size in bits of an estimator.
         est_size_in_bits: usize,
+        /// The number of bits of the backend word type `W`.
         word_bits: usize,
+        /// The name of the largest unsigned integer type that can be used
+        /// as backend word type with the current configuration.
         min_alignment: String,
+        /// The minimum value of `log2_num_regs` making the current backend
+        /// word type `W` usable.
         min_log2_num_regs: u32,
     },
 }
@@ -373,13 +382,13 @@ pub(crate) fn apply_correction<const BETA: bool>(
 /// [`HyperLogLog::register_size(num_elements)`]: HyperLogLog::register_size
 pub struct HyperLogLog<T, H, W = usize, const BETA: bool = true> {
     build_hasher: H,
-    register_size: usize,
-    num_regs_minus_1: HashResult,
     log2_num_regs: u32,
-    sentinel_mask: HashResult,
     num_regs: usize,
-    pub(super) words_per_estimator: usize,
+    num_regs_minus_1: HashResult,
     alpha_m_m: f64,
+    register_size: usize,
+    sentinel_mask: HashResult,
+    words_per_estimator: usize,
     msb_mask: Box<[W]>,
     lsb_mask: Box<[W]>,
     _marker: std::marker::PhantomData<T>,
@@ -392,13 +401,13 @@ impl<T, H: fmt::Debug, W: fmt::Debug, const BETA: bool> fmt::Debug for HyperLogL
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HyperLogLog")
             .field("build_hasher", &self.build_hasher)
-            .field("register_size", &self.register_size)
-            .field("num_regs_minus_1", &self.num_regs_minus_1)
             .field("log2_num_regs", &self.log2_num_regs)
-            .field("sentinel_mask", &self.sentinel_mask)
             .field("num_regs", &self.num_regs)
-            .field("words_per_estimator", &self.words_per_estimator)
+            .field("num_regs_minus_1", &self.num_regs_minus_1)
             .field("alpha_m_m", &self.alpha_m_m)
+            .field("register_size", &self.register_size)
+            .field("sentinel_mask", &self.sentinel_mask)
+            .field("words_per_estimator", &self.words_per_estimator)
             .field("msb_mask", &self.msb_mask)
             .field("lsb_mask", &self.lsb_mask)
             .finish()
@@ -408,13 +417,13 @@ impl<T, H: fmt::Debug, W: fmt::Debug, const BETA: bool> fmt::Debug for HyperLogL
 impl<T, H: PartialEq, W: PartialEq, const BETA: bool> PartialEq for HyperLogLog<T, H, W, BETA> {
     fn eq(&self, other: &Self) -> bool {
         self.build_hasher == other.build_hasher
-            && self.register_size == other.register_size
-            && self.num_regs_minus_1 == other.num_regs_minus_1
             && self.log2_num_regs == other.log2_num_regs
-            && self.sentinel_mask == other.sentinel_mask
             && self.num_regs == other.num_regs
-            && self.words_per_estimator == other.words_per_estimator
+            && self.num_regs_minus_1 == other.num_regs_minus_1
             && self.alpha_m_m == other.alpha_m_m
+            && self.register_size == other.register_size
+            && self.sentinel_mask == other.sentinel_mask
+            && self.words_per_estimator == other.words_per_estimator
             && self.msb_mask == other.msb_mask
             && self.lsb_mask == other.lsb_mask
     }
@@ -424,13 +433,13 @@ impl<T, H: Clone, W: Clone, const BETA: bool> Clone for HyperLogLog<T, H, W, BET
     fn clone(&self) -> Self {
         Self {
             build_hasher: self.build_hasher.clone(),
-            register_size: self.register_size,
-            num_regs_minus_1: self.num_regs_minus_1,
             log2_num_regs: self.log2_num_regs,
-            sentinel_mask: self.sentinel_mask,
             num_regs: self.num_regs,
-            words_per_estimator: self.words_per_estimator,
+            num_regs_minus_1: self.num_regs_minus_1,
             alpha_m_m: self.alpha_m_m,
+            register_size: self.register_size,
+            sentinel_mask: self.sentinel_mask,
+            words_per_estimator: self.words_per_estimator,
             msb_mask: self.msb_mask.clone(),
             lsb_mask: self.lsb_mask.clone(),
             _marker: std::marker::PhantomData,
@@ -440,7 +449,7 @@ impl<T, H: Clone, W: Clone, const BETA: bool> Clone for HyperLogLog<T, H, W, BET
 
 impl<T, H, W: Word, const BETA: bool> HyperLogLog<T, H, W, BETA> {
     /// Returns the base-2 logarithm of the number of registers per estimator.
-    pub fn log2_num_regs(&self) -> u32 {
+    pub const fn log2_num_regs(&self) -> u32 {
         self.log2_num_regs
     }
 
@@ -596,17 +605,20 @@ where
 
     #[inline(always)]
     fn clear(&self, backend: &mut [W]) {
+        assert_backend_len!(self, backend);
         backend.fill(W::ZERO);
     }
 
     #[inline(always)]
     fn set(&self, dst: &mut [W], src: &[W]) {
-        debug_assert_eq!(dst.len(), src.len());
+        assert_backend_len!(self, dst);
+        assert_backend_len!(self, src);
         dst.copy_from_slice(src);
     }
 }
 
 /// Helper for merge operations with [`HyperLogLog`] logic.
+#[derive(Debug, Clone)]
 pub struct HyperLogLogHelper<W> {
     acc: Vec<W>,
     mask: Vec<W>,
@@ -689,8 +701,11 @@ pub struct HyperLogLogBuilder<H, W = usize, const BETA: bool = true> {
 }
 
 impl HyperLogLogBuilder<BuildHasherDefault<DefaultHasher>> {
-    /// Creates a new builder for a [`HyperLogLog`] logic with the default word
-    /// type (the fixed-size equivalent of `usize`).
+    /// Creates a new builder for a [`HyperLogLog`] logic with given upper
+    /// bound on the number of distinct elements.
+    ///
+    /// The builder uses `usize` as word type, 16 registers per estimator, and
+    /// the hasher returned by [`DefaultHasher::new`].
     ///
     /// # Panics
     ///
@@ -725,22 +740,30 @@ fn min_alignment(bits: usize) -> String {
 }
 
 impl HyperLogLog<(), (), (), true> {
+    /// Returns the minimum base-2 logarithm of the number of registers per
+    /// estimator that is necessary to attain a given relative standard
+    /// deviation, that is, the minimum `log2_num_regs` not smaller than 4 such
+    /// that [`rel_std(log2_num_regs)`] is at most `rsd`.
+    ///
+    /// The search stops at 64, which is returned if `rsd` is too small to be
+    /// attained, or NaN.
+    ///
+    /// [`rel_std(log2_num_regs)`]: Self::rel_std
+    pub fn log2_num_regs_for_rsd(rsd: f64) -> u32 {
+        (4..64)
+            .find(|&log2_num_regs| Self::rel_std(log2_num_regs) <= rsd)
+            .unwrap_or(64)
+    }
+
     /// Returns the logarithm of the number of registers per estimator that are
     /// necessary to attain a given relative standard deviation.
-    ///
-    /// # Arguments
-    /// * `rsd`: the relative standard deviation to be attained.
+    #[deprecated(since = "0.6.1", note = "use `log2_num_regs_for_rsd` instead")]
     pub fn log2_num_of_registers(rsd: f64) -> u32 {
-        (((1.106 / rsd).powi(2)).log2().ceil() as u32).max(4)
+        Self::log2_num_regs_for_rsd(rsd)
     }
 
     /// Returns the relative standard deviation corresponding to a given number
     /// of registers per estimator.
-    ///
-    /// # Arguments
-    ///
-    /// * `log2_num_regs`: the logarithm of the number of registers per
-    ///   estimator.
     pub fn rel_std(log2_num_regs: u32) -> f64 {
         let tmp = match log2_num_regs {
             4 => 1.106,
@@ -752,11 +775,8 @@ impl HyperLogLog<(), (), (), true> {
         tmp / ((1u64 << log2_num_regs) as f64).sqrt()
     }
 
-    /// Returns the register size in bits, given an upper bound on the number of
-    /// distinct elements.
-    ///
-    /// # Arguments
-    /// * `num_elements`: an upper bound on the number of distinct elements.
+    /// Returns the register size in bits, given an upper bound
+    /// `num_elements` on the number of distinct elements.
     pub fn register_size(num_elements: usize) -> usize {
         std::cmp::max(
             5,
@@ -768,11 +788,11 @@ impl HyperLogLog<(), (), (), true> {
 impl<H, W: Word, const BETA: bool> HyperLogLogBuilder<H, W, BETA> {
     /// Sets the desired relative standard deviation.
     ///
+    /// The number of registers will be the minimum one attaining `rsd`
+    /// (see [`HyperLogLog::log2_num_regs_for_rsd`]).
+    ///
     /// This is a high-level alternative to [`Self::log2_num_regs`]. Calling one
     /// after the other invalidates the work done by the first one.
-    ///
-    /// # Arguments
-    /// * `rsd`: the relative standard deviation to be attained.
     ///
     /// # Panics
     ///
@@ -783,17 +803,13 @@ impl<H, W: Word, const BETA: bool> HyperLogLogBuilder<H, W, BETA> {
             rsd.is_finite() && rsd > 0.0,
             "the relative standard deviation must be a positive finite number"
         );
-        self.log2_num_regs(HyperLogLog::log2_num_of_registers(rsd))
+        self.log2_num_regs(HyperLogLog::log2_num_regs_for_rsd(rsd))
     }
 
-    /// Sets the base-2 logarithm of the number of registers.
+    /// Sets the base-2 logarithm of the number of registers per estimator.
     ///
     /// This is a low-level alternative to [`Self::rsd`]. Calling one after the
     /// other invalidates the work done by the first one.
-    ///
-    /// # Arguments
-    /// * `log2_num_regs`: the logarithm of the number of registers per
-    ///   estimator.
     ///
     /// # Panics
     ///
@@ -874,11 +890,11 @@ impl<H, W: Word, const BETA: bool> HyperLogLogBuilder<H, W, BETA> {
         }
     }
 
-    /// Sets the upper bound on the number of elements.
+    /// Sets the upper bound on the number of distinct elements.
     ///
     /// # Panics
     ///
-    /// If `n` is zero.
+    /// If `num_elements` is zero.
     pub const fn num_elements(mut self, num_elements: usize) -> Self {
         assert!(
             num_elements > 0,
@@ -914,6 +930,11 @@ impl<H, W: Word, const BETA: bool> HyperLogLogBuilder<H, W, BETA> {
     ///
     /// Returns [`HyperLogLogError::UnalignedBackend`] if the estimator size in
     /// bits is not divisible by the bit width of `W`.
+    ///
+    /// # Panics
+    ///
+    /// If the estimator size in bits does not fit a `usize` (this can happen
+    /// only on platforms with pointers of less than 64 bits).
     pub fn build<T>(self) -> Result<HyperLogLog<T, H, W, BETA>, HyperLogLogError> {
         let bits = W::BITS as usize;
         let log2_num_regs = self.log2_num_regs;
@@ -997,10 +1018,12 @@ fn build_register_mask<W: Word>(num_words: usize, register_size: usize, pattern:
 /// The operands MUST have the same length.
 ///
 /// # Arguments
-/// * `x`: the first operand. This will contain the final result.
-/// * `y`: the second operand that will be subtracted from `x`.
+///
+/// * `x` - The first operand, which will contain the result.
+///
+/// * `y` - The second operand, which will be subtracted from `x`.
 #[inline(always)]
-pub(super) fn subtract<W: Word>(x: &mut [W], y: &[W]) {
+fn subtract<W: Word>(x: &mut [W], y: &[W]) {
     debug_assert_eq!(x.len(), y.len());
     let mut borrow = false;
 
@@ -1127,7 +1150,7 @@ fn merge_hyperloglog_bitwise<W: Word>(
         });
 }
 
-fn highest_power_of_2_dividing(n: NonZeroUsize) -> u32 {
+const fn highest_power_of_2_dividing(n: NonZeroUsize) -> u32 {
     1 << n.trailing_zeros()
 }
 
@@ -1251,5 +1274,52 @@ mod tests {
         let src = vec![0u16; logic.backend_len() - 1];
         let mut helper = logic.new_helper();
         logic.merge_with_helper(&mut dst, &src, &mut helper);
+    }
+
+    /// Asking for the relative standard deviation of a given number of
+    /// registers must yield exactly that number of registers, and not more.
+    #[test]
+    fn test_rsd_round_trip() {
+        for log2_num_regs in 4..=31 {
+            let rsd = HyperLogLog::rel_std(log2_num_regs);
+            let logic = crate::impls::HyperLogLog8Builder::new()
+                .rsd(rsd)
+                .build::<u64>();
+            assert_eq!(logic.log2_num_regs(), log2_num_regs);
+            // A slightly larger deviation is attained by the same number of
+            // registers, a slightly smaller one requires twice as many.
+            assert_eq!(
+                HyperLogLog::log2_num_regs_for_rsd(rsd * 1.001),
+                log2_num_regs
+            );
+            assert_eq!(
+                HyperLogLog::log2_num_regs_for_rsd(rsd * 0.999),
+                log2_num_regs + 1
+            );
+        }
+        assert_eq!(HyperLogLog::log2_num_regs_for_rsd(1.0), 4);
+    }
+
+    #[test]
+    #[should_panic(expected = "does not match the expected length")]
+    fn test_set_backend_length_mismatch() {
+        let logic = HyperLogLogBuilder::new(1000)
+            .word_type::<u16>()
+            .build::<u64>()
+            .unwrap();
+        let mut dst = vec![0u16; logic.backend_len() + 1];
+        let src = vec![0u16; logic.backend_len() + 1];
+        logic.set(&mut dst, &src);
+    }
+
+    #[test]
+    #[should_panic(expected = "does not match the expected length")]
+    fn test_clear_backend_length_mismatch() {
+        let logic = HyperLogLogBuilder::new(1000)
+            .word_type::<u16>()
+            .build::<u64>()
+            .unwrap();
+        let mut backend = vec![0u16; logic.backend_len() + 1];
+        logic.clear(&mut backend);
     }
 }

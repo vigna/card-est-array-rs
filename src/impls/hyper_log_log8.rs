@@ -115,7 +115,7 @@ impl<T, H: Clone, const BETA: bool> Clone for HyperLogLog8<T, H, BETA> {
 
 impl<T, H, const BETA: bool> HyperLogLog8<T, H, BETA> {
     /// Returns the base-2 logarithm of the number of registers per estimator.
-    pub fn log2_num_regs(&self) -> u32 {
+    pub const fn log2_num_regs(&self) -> u32 {
         self.log2_num_regs
     }
 }
@@ -179,12 +179,14 @@ impl<T: Hash, H: BuildHasher + Clone, const BETA: bool> EstimationLogic
 
     #[inline(always)]
     fn clear(&self, backend: &mut [u8]) {
+        assert_backend_len!(self, backend);
         backend.fill(0);
     }
 
     #[inline(always)]
     fn set(&self, dst: &mut [u8], src: &[u8]) {
-        debug_assert_eq!(dst.len(), src.len());
+        assert_backend_len!(self, dst);
+        assert_backend_len!(self, src);
         dst.copy_from_slice(src);
     }
 }
@@ -247,6 +249,9 @@ pub struct HyperLogLog8Builder<H, const BETA: bool = true> {
 
 impl HyperLogLog8Builder<BuildHasherDefault<DefaultHasher>> {
     /// Creates a new builder for a [`HyperLogLog8`] logic.
+    ///
+    /// The builder uses 16 registers per estimator and the hasher returned by
+    /// [`DefaultHasher::new`].
     pub const fn new() -> Self {
         Self {
             build_hasher: BuildHasherDefault::new(),
@@ -264,32 +269,30 @@ impl Default for HyperLogLog8Builder<BuildHasherDefault<DefaultHasher>> {
 impl<H, const BETA: bool> HyperLogLog8Builder<H, BETA> {
     /// Sets the desired relative standard deviation.
     ///
+    /// The number of registers will be the minimum one attaining `rsd`
+    /// (see [`log2_num_regs_for_rsd`]).
+    ///
     /// This is a high-level alternative to [`Self::log2_num_regs`]. Calling one
     /// after the other invalidates the work done by the first one.
-    ///
-    /// # Arguments
-    /// * `rsd`: the relative standard deviation to be attained.
     ///
     /// # Panics
     ///
     /// If `rsd` is not a positive finite number, or so small that the
     /// logarithm of the required number of registers exceeds 31.
+    ///
+    /// [`log2_num_regs_for_rsd`]: super::HyperLogLog::log2_num_regs_for_rsd
     pub fn rsd(self, rsd: f64) -> Self {
         assert!(
             rsd.is_finite() && rsd > 0.0,
             "the relative standard deviation must be a positive finite number"
         );
-        self.log2_num_regs(super::HyperLogLog::log2_num_of_registers(rsd))
+        self.log2_num_regs(super::HyperLogLog::log2_num_regs_for_rsd(rsd))
     }
 
-    /// Sets the base-2 logarithm of the number of registers.
+    /// Sets the base-2 logarithm of the number of registers per estimator.
     ///
     /// This is a low-level alternative to [`Self::rsd`]. Calling one after the
     /// other invalidates the work done by the first one.
-    ///
-    /// # Arguments
-    /// * `log2_num_regs`: the logarithm of the number of registers per
-    ///   estimator.
     ///
     /// # Panics
     ///
@@ -459,6 +462,23 @@ mod tests {
         let mut dst = vec![0u8; 8];
         let src = vec![0u8; 8];
         logic.merge(&mut dst, &src);
+    }
+
+    #[test]
+    #[should_panic(expected = "does not match the expected length")]
+    fn test_set_backend_length_mismatch() {
+        let logic = HyperLogLog8Builder::new().build::<u64>();
+        let mut dst = vec![0u8; 32];
+        let src = vec![0u8; 32];
+        logic.set(&mut dst, &src);
+    }
+
+    #[test]
+    #[should_panic(expected = "does not match the expected length")]
+    fn test_clear_backend_length_mismatch() {
+        let logic = HyperLogLog8Builder::new().build::<u64>();
+        let mut backend = vec![0u8; 32];
+        logic.clear(&mut backend);
     }
 
     #[test]
