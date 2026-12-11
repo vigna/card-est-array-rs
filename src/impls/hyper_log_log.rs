@@ -670,7 +670,8 @@ where
     }
 }
 
-impl<T: Hash, H: BuildHasher + Clone, W: Word + FromZeros, const BETA: bool> HyperLogLog<T, H, W, BETA>
+impl<T: Hash, H: BuildHasher + Clone, W: Word + FromZeros, const BETA: bool>
+    HyperLogLog<T, H, W, BETA>
 where
     u32: PrimitiveNumberAs<W>,
 {
