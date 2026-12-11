@@ -17,10 +17,12 @@ use crate::traits::Word;
 use crate::traits::{
     EstimationLogic, MergeEstimationLogic, SliceEstimationLogic, assert_backend_len,
 };
+use cache_padded_slice::CachePaddedSlice;
 use num_primitive::{PrimitiveNumber, PrimitiveNumberAs};
 use std::hash::*;
 use std::num::NonZeroUsize;
 use std::{borrow::Borrow, f64::consts::LN_2, fmt};
+use zerocopy::FromZeros;
 
 /// Error returned by [`HyperLogLogBuilder::build`] when the configuration is
 /// invalid.
@@ -389,8 +391,8 @@ pub struct HyperLogLog<T, H, W = usize, const BETA: bool = true> {
     register_size: usize,
     sentinel_mask: HashResult,
     words_per_estimator: usize,
-    msb_mask: Box<[W]>,
-    lsb_mask: Box<[W]>,
+    msb_mask: CachePaddedSlice<W>,
+    lsb_mask: CachePaddedSlice<W>,
     _marker: std::marker::PhantomData<T>,
 }
 
@@ -429,7 +431,7 @@ impl<T, H: PartialEq, W: PartialEq, const BETA: bool> PartialEq for HyperLogLog<
     }
 }
 
-impl<T, H: Clone, W: Clone, const BETA: bool> Clone for HyperLogLog<T, H, W, BETA> {
+impl<T, H: Clone, W: FromZeros + Clone, const BETA: bool> Clone for HyperLogLog<T, H, W, BETA> {
     fn clone(&self) -> Self {
         Self {
             build_hasher: self.build_hasher.clone(),
@@ -526,7 +528,7 @@ impl<T, H, W: Word, const BETA: bool> HyperLogLog<T, H, W, BETA> {
     }
 }
 
-impl<T: Hash, H: BuildHasher + Clone, W: Word, const BETA: bool> SliceEstimationLogic<W>
+impl<T: Hash, H: BuildHasher + Clone, W: Word + FromZeros, const BETA: bool> SliceEstimationLogic<W>
     for HyperLogLog<T, H, W, BETA>
 where
     u32: PrimitiveNumberAs<W>,
@@ -537,7 +539,7 @@ where
     }
 }
 
-impl<T: Hash, H: BuildHasher + Clone, W: Word, const BETA: bool> EstimationLogic
+impl<T: Hash, H: BuildHasher + Clone, W: Word + FromZeros, const BETA: bool> EstimationLogic
     for HyperLogLog<T, H, W, BETA>
 where
     u32: PrimitiveNumberAs<W>,
@@ -545,17 +547,14 @@ where
     type Item = T;
     type Backend = [W];
     type Estimator<'a>
-        = DefaultEstimator<Self, &'a Self, Box<[W]>>
+        = DefaultEstimator<Self, &'a Self, CachePaddedSlice<W>>
     where
         T: 'a,
         W: 'a,
         H: 'a;
 
     fn new_estimator(&self) -> Self::Estimator<'_> {
-        Self::Estimator::new(
-            self,
-            vec![W::ZERO; self.words_per_estimator].into_boxed_slice(),
-        )
+        Self::Estimator::new(self, CachePaddedSlice::new(self.words_per_estimator))
     }
 
     fn add(&self, backend: &mut Self::Backend, element: impl Borrow<T>) {
@@ -618,13 +617,25 @@ where
 }
 
 /// Helper for merge operations with [`HyperLogLog`] logic.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct HyperLogLogHelper<W> {
-    acc: Vec<W>,
-    mask: Vec<W>,
+    acc: CachePaddedSlice<W>,
+    mask: CachePaddedSlice<W>,
 }
 
-impl<T: Hash, H: BuildHasher + Clone, W: Word, const BETA: bool> MergeEstimationLogic
+// We implement Clone manually because cloning a CachePaddedSlice requires
+// FromZeros on W, a bound that the derived implementation would not have.
+
+impl<W: FromZeros + Clone> Clone for HyperLogLogHelper<W> {
+    fn clone(&self) -> Self {
+        Self {
+            acc: self.acc.clone(),
+            mask: self.mask.clone(),
+        }
+    }
+}
+
+impl<T: Hash, H: BuildHasher + Clone, W: Word + FromZeros, const BETA: bool> MergeEstimationLogic
     for HyperLogLog<T, H, W, BETA>
 where
     u32: PrimitiveNumberAs<W>,
@@ -633,8 +644,8 @@ where
 
     fn new_helper(&self) -> Self::Helper {
         HyperLogLogHelper {
-            acc: vec![W::ZERO; self.words_per_estimator],
-            mask: vec![W::ZERO; self.words_per_estimator],
+            acc: CachePaddedSlice::new(self.words_per_estimator),
+            mask: CachePaddedSlice::new(self.words_per_estimator),
         }
     }
 
@@ -642,6 +653,11 @@ where
     fn merge_with_helper(&self, dst: &mut [W], src: &[W], helper: &mut Self::Helper) {
         assert_backend_len!(self, dst);
         assert_backend_len!(self, src);
+        // A helper created by a logic with a different backend length is
+        // replaced by a helper of this logic
+        if helper.acc.len() != self.words_per_estimator {
+            self.replace_helper(helper);
+        }
         merge_hyperloglog_bitwise(
             dst,
             src,
@@ -651,6 +667,19 @@ where
             &mut helper.mask,
             self.register_size,
         );
+    }
+}
+
+impl<T: Hash, H: BuildHasher + Clone, W: Word + FromZeros, const BETA: bool> HyperLogLog<T, H, W, BETA>
+where
+    u32: PrimitiveNumberAs<W>,
+{
+    /// Replaces a helper created by a logic with a different backend length
+    /// with a helper of this logic.
+    #[cold]
+    #[inline(never)]
+    fn replace_helper(&self, helper: &mut HyperLogLogHelper<W>) {
+        *helper = self.new_helper();
     }
 }
 
@@ -785,7 +814,7 @@ impl HyperLogLog<(), (), (), true> {
     }
 }
 
-impl<H, W: Word, const BETA: bool> HyperLogLogBuilder<H, W, BETA> {
+impl<H, W: Word + FromZeros, const BETA: bool> HyperLogLogBuilder<H, W, BETA> {
     /// Sets the desired relative standard deviation.
     ///
     /// The number of registers will be the minimum one attaining `rsd`
@@ -997,10 +1026,14 @@ impl<H, W: Word, const BETA: bool> HyperLogLogBuilder<H, W, BETA> {
 
 /// Builds a mask of `num_words` words by repeating a `register_size`-bit
 /// pattern across all register positions.
-fn build_register_mask<W: Word>(num_words: usize, register_size: usize, pattern: W) -> Box<[W]> {
+fn build_register_mask<W: Word + FromZeros>(
+    num_words: usize,
+    register_size: usize,
+    pattern: W,
+) -> CachePaddedSlice<W> {
     let bits = W::BITS as usize;
     let total_bits = num_words * bits;
-    let mut result = vec![W::ZERO; num_words];
+    let mut result = CachePaddedSlice::new(num_words);
     let mut bit_pos = 0;
     while bit_pos < total_bits {
         let word_index = bit_pos / bits;
@@ -1011,7 +1044,7 @@ fn build_register_mask<W: Word>(num_words: usize, register_size: usize, pattern:
         }
         bit_pos += register_size;
     }
-    result.into_boxed_slice()
+    result
 }
 
 /// Performs a multiple precision subtraction, leaving the result in the first operand.
@@ -1046,8 +1079,11 @@ fn merge_hyperloglog_bitwise<W: Word>(
     y: impl AsRef<[W]>,
     msb_mask: impl AsRef<[W]>,
     lsb_mask: impl AsRef<[W]>,
-    acc: &mut Vec<W>,
-    mask: &mut Vec<W>,
+    // These must not be slices: knowing that they do not overlap the other
+    // arguments, the compiler would vectorize the backward loop below, and
+    // the resulting code is slower
+    acc: &mut CachePaddedSlice<W>,
+    mask: &mut CachePaddedSlice<W>,
     register_size: usize,
 ) {
     let x = x.as_mut();
@@ -1058,13 +1094,12 @@ fn merge_hyperloglog_bitwise<W: Word>(
     debug_assert_eq!(x.len(), y.len());
     debug_assert_eq!(x.len(), msb_mask.len());
     debug_assert_eq!(x.len(), lsb_mask.len());
+    debug_assert_eq!(x.len(), acc.len());
+    debug_assert_eq!(x.len(), mask.len());
 
     let register_size_minus_1 = register_size - 1;
     let num_words_minus_1 = x.len() - 1;
     let shift_register_size_minus_1 = W::BITS as usize - register_size_minus_1;
-
-    acc.clear();
-    mask.clear();
 
     /* We work in two phases. Let H_r (msb_mask) be the mask with the
      * highest bit of each register (of size r) set, and L_r (lsb_mask)
@@ -1086,18 +1121,16 @@ fn merge_hyperloglog_bitwise<W: Word>(
      */
 
     // We load y | H_r into the accumulator.
-    acc.extend(
-        y.iter()
-            .zip(msb_mask)
-            .map(|(&y_word, &msb_word)| y_word | msb_word),
-    );
+    acc.iter_mut()
+        .zip(y.iter())
+        .zip(msb_mask.iter())
+        .for_each(|((acc_word, &y_word), &msb_word)| *acc_word = y_word | msb_word);
 
     // We load x & !H_r into mask as temporary storage.
-    mask.extend(
-        x.iter()
-            .zip(msb_mask)
-            .map(|(&x_word, &msb_word)| x_word & !msb_word),
-    );
+    mask.iter_mut()
+        .zip(x.iter())
+        .zip(msb_mask.iter())
+        .for_each(|((mask_word, &x_word), &msb_word)| *mask_word = x_word & !msb_word);
 
     // We subtract x & !H_r, using mask as temporary storage
     subtract(acc, mask);
@@ -1321,5 +1354,78 @@ mod tests {
             .unwrap();
         let mut backend = vec![0u16; logic.backend_len() + 1];
         logic.clear(&mut backend);
+    }
+
+    /// Checks that the masks of the logic, the buffers of the helpers and
+    /// the backends of the estimators start at a cache line. As their
+    /// blocks are made of whole cache lines, they cannot share a cache line
+    /// with another heap block, whatever the allocator does.
+    #[test]
+    fn test_cache_padded_blocks() -> anyhow::Result<()> {
+        use cache_padded_slice::CACHE_LINE_SIZE;
+
+        // 64 registers of 5 bits: with 64-bit words, 40 bytes per block
+        let logic = HyperLogLogBuilder::new(1 << 20)
+            .log2_num_regs(6)
+            .build::<usize>()?;
+        assert_eq!(logic.msb_mask.as_ptr() as usize % CACHE_LINE_SIZE, 0);
+        assert_eq!(logic.lsb_mask.as_ptr() as usize % CACHE_LINE_SIZE, 0);
+        let clone = logic.clone();
+        assert_eq!(clone.msb_mask.as_ptr() as usize % CACHE_LINE_SIZE, 0);
+        assert_eq!(clone.lsb_mask.as_ptr() as usize % CACHE_LINE_SIZE, 0);
+        // Many blocks, so that no allocator aligns all of them by chance
+        let helpers: Vec<_> = (0..64).map(|_| logic.new_helper()).collect();
+        let estimators: Vec<_> = (0..64).map(|_| logic.new_estimator()).collect();
+        for helper in &helpers {
+            assert_eq!(helper.acc.as_ptr() as usize % CACHE_LINE_SIZE, 0);
+            assert_eq!(helper.mask.as_ptr() as usize % CACHE_LINE_SIZE, 0);
+        }
+        for estimator in &estimators {
+            assert_eq!(estimator.as_ref().len(), logic.backend_len());
+            assert_eq!(estimator.as_ref().as_ptr() as usize % CACHE_LINE_SIZE, 0);
+        }
+        Ok(())
+    }
+
+    /// Checks that a helper created by a logic with a different number of
+    /// registers can be used for a merge, as the helper adapts to the logic.
+    #[test]
+    fn test_helper_of_another_logic() -> anyhow::Result<()> {
+        use crate::traits::EstimatorMut;
+
+        let small = HyperLogLogBuilder::new(1 << 20)
+            .log2_num_regs(6)
+            .build::<usize>()?;
+        let large = HyperLogLogBuilder::new(1 << 20)
+            .log2_num_regs(10)
+            .build::<usize>()?;
+        for (logic, other) in [(&small, &large), (&large, &small)] {
+            let mut expected = logic.new_estimator();
+            let mut dst = logic.new_estimator();
+            let mut src = logic.new_estimator();
+            for i in 0..1000_usize {
+                expected.add(i);
+                if i % 2 == 0 {
+                    dst.add(i);
+                } else {
+                    src.add(i);
+                }
+            }
+            let mut helper = other.new_helper();
+            logic.merge_with_helper(dst.as_mut(), src.as_ref(), &mut helper);
+            assert_eq!(dst.as_ref(), expected.as_ref());
+            // The helper must still work for the logic that created it
+            let mut dst = other.new_estimator();
+            let mut src = other.new_estimator();
+            let mut expected = other.new_estimator();
+            for i in 0..1000_usize {
+                expected.add(i);
+                dst.add(i / 2);
+                src.add(i);
+            }
+            other.merge_with_helper(dst.as_mut(), src.as_ref(), &mut helper);
+            assert_eq!(dst.as_ref(), expected.as_ref());
+        }
+        Ok(())
     }
 }

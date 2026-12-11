@@ -1,6 +1,6 @@
 [package]
 name = "card-est-array"
-version = "0.6.1"
+version = "0.6.2"
 edition = "2024"
 description = "Infrastructure for managing large arrays of cardinality estimators."
 repository = "https://github.com/vigna/card-est-array-rs"
@@ -13,13 +13,16 @@ authors = [
 	"Sebastiano Vigna <sebastiano.vigna@unimi.it>",
 ]
 rust-version = "1.85"
+exclude = [".cargo"]
 
 [features]
 slow_tests = []
 
 [dependencies]
+cache-padded-slice = "0.2.0"
 num-primitive = "=0.2.1"
 sync-cell-slice = "0.9.12"
+zerocopy = "0.8.66"
 
 [dev-dependencies]
 anyhow = "1.0"

@@ -13,6 +13,7 @@ use card_est_array::{
     },
 };
 use xxhash_rust::xxh3::Xxh3Builder;
+use zerocopy::FromZeros;
 
 /// The number of trials to run to ensure a bad seed does not
 /// fail the test
@@ -27,7 +28,7 @@ const SIZES: &[usize] = &[1, 10, 100, 1000];
 
 #[test]
 fn test_min_log2_num_regs() {
-    fn test_word<W: Word>() {
+    fn test_word<W: Word + FromZeros>() {
         let sizes = SIZES;
 
         for &size in sizes {

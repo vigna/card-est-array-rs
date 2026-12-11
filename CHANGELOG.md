@@ -1,5 +1,26 @@
 # Change Log
 
+## [0.6.2] - 2026-12-10
+
+### Changed
+
+- The estimators returned by `HyperLogLog::new_estimator` and
+  `HyperLogLog8::new_estimator` use as backend a `CachePaddedSlice` from the
+  `cache-padded-slice` crate, instead of a boxed slice.
+
+- `HyperLogLogBuilder`, the implementations of the logic traits for
+  `HyperLogLog`, and the `Clone` implementations of `HyperLogLog` and
+  `HyperLogLogHelper` require `zerocopy::FromZeros` on the type of the
+  words (all primitive unsigned types implement it).
+
+### Improved
+
+- The masks of `HyperLogLog`, the buffers of `HyperLogLogHelper`, and the
+  backends of the estimators returned by `new_estimator` no longer share
+  cache lines with other heap blocks: with small estimators, threads merging
+  in parallel could slow down each other by false sharing, depending on the
+  layout chosen by the allocator.
+
 ## [0.6.1] - 2026-12-10
 
 ### New

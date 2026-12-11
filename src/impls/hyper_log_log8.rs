@@ -15,6 +15,7 @@ use super::hyper_log_log::apply_correction;
 use crate::traits::{
     EstimationLogic, MergeEstimationLogic, SliceEstimationLogic, assert_backend_len,
 };
+use cache_padded_slice::CachePaddedSlice;
 use std::borrow::Borrow;
 use std::hash::*;
 use std::{fmt, marker::PhantomData};
@@ -135,13 +136,13 @@ impl<T: Hash, H: BuildHasher + Clone, const BETA: bool> EstimationLogic
     type Item = T;
     type Backend = [u8];
     type Estimator<'a>
-        = DefaultEstimator<Self, &'a Self, Box<[u8]>>
+        = DefaultEstimator<Self, &'a Self, CachePaddedSlice<u8>>
     where
         T: 'a,
         H: 'a;
 
     fn new_estimator(&self) -> Self::Estimator<'_> {
-        Self::Estimator::new(self, vec![0u8; self.num_regs].into_boxed_slice())
+        Self::Estimator::new(self, CachePaddedSlice::new(self.num_regs))
     }
 
     fn add(&self, backend: &mut Self::Backend, element: impl Borrow<T>) {
@@ -519,5 +520,21 @@ mod tests {
             .build_hasher(NonCloneBh)
             .build::<u64>();
         assert_eq!(c.log2_num_regs(), 4);
+    }
+
+    /// Checks that the backends of the estimators start at a cache line. As
+    /// their blocks are made of whole cache lines, they cannot share a cache
+    /// line with another heap block, whatever the allocator does.
+    #[test]
+    fn test_cache_padded_blocks() {
+        use cache_padded_slice::CACHE_LINE_SIZE;
+
+        let logic = HyperLogLog8Builder::new().log2_num_regs(6).build::<usize>();
+        // Many blocks, so that no allocator aligns all of them by chance
+        let estimators: Vec<_> = (0..64).map(|_| logic.new_estimator()).collect();
+        for estimator in &estimators {
+            assert_eq!(estimator.as_ref().len(), logic.backend_len());
+            assert_eq!(estimator.as_ref().as_ptr() as usize % CACHE_LINE_SIZE, 0);
+        }
     }
 }
